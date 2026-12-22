@@ -7,10 +7,14 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
-import { mkdir, chmod } from 'node:fs/promises';
+import QRCode from 'qrcode';
+import { mkdir, chmod, rm } from 'node:fs/promises';
 import { config } from './config.js';
-import { imageToSticker, videoToSticker, textToSticker } from './converter.js';
+import { imageToSticker, videoToStickerWithSound, textToSticker } from './converter.js';
 import { downloadMedia, extractUrl } from './downloader.js';
+import { GreetedStore, isPrivateJid, welcomeText } from './welcome.js';
+
+const greetedStore = new GreetedStore('greeted.json');
 
 const logger = pino({ level: 'silent' });
 
@@ -81,7 +85,21 @@ const HELP =
   `${config.prefix}sticker pack|author - atur nama pack stiker ini, contoh: ${config.prefix}s Kucing Lucu|Miku\n` +
   `${config.prefix}text <tulisan> - stiker teks\n` +
   `${config.prefix}ping - cek bot hidup\n` +
-  `${config.prefix}help - bantuan ini`;
+  `${config.prefix}help - bantuan ini\n\n` +
+  `Built by chmt x miku`;
+
+// Kirim stiker; kalau ada suara, lampirkan sebagai sound sticker asli
+// (stickerMessage + audioMessage, bisa disimpan penerima ke Favorites/pack).
+// Kalau jalur bersuara ditolak, ulangi bisu supaya stiker tetap sampai.
+async function sendSticker(reply, sticker, sound) {
+  if (!sound) return reply({ sticker });
+  try {
+    return await reply({ sticker, sound });
+  } catch (e) {
+    console.error('kirim sound sticker gagal, ulangi bisu:', e.message);
+    return reply({ sticker });
+  }
+}
 
 async function handleInner(sock, msg) {
   const jid = msg.key.remoteJid;
@@ -97,8 +115,16 @@ async function handleInner(sock, msg) {
 
   const reply = (content) => sock.sendMessage(jid, content, { quoted: msg });
 
+  // Sambutan chat pertama, chat pribadi saja, sekali per user.
+  // Media/link di pesan pertama tetap diproses setelah sambutan.
+  let welcomed = false;
+  if (isPrivateJid(jid)) {
+    welcomed = await greetedStore.mark(jid);
+    if (welcomed) await reply({ text: welcomeText(prefix) }).catch(() => {});
+  }
+
   if (isPingCmd) return reply({ text: 'Pong! MikuSticker hidup, kirim gambar/video/GIF/link aja.' });
-  if (isHelpCmd) return reply({ text: HELP });
+  if (isHelpCmd) return welcomed ? undefined : reply({ text: HELP });
 
   // Nama pack kustom: ".sticker Nama Pack|Author" pada media/quote.
   let packName = config.packName;
@@ -141,11 +167,9 @@ async function handleInner(sock, msg) {
       if (buffer.length > config.maxFileBytes) {
         return reply({ text: 'File-nya kegedean, maksimal 15MB ya.' });
       }
-      const sticker =
-        media.kind === 'image'
-          ? await imageToSticker(buffer, opts)
-          : await videoToSticker(buffer, opts);
-      return await reply({ sticker });
+      if (media.kind === 'image') return await reply({ sticker: await imageToSticker(buffer, opts) });
+      const { sticker, sound } = await videoToStickerWithSound(buffer, opts);
+      return await sendSticker(reply, sticker, sound);
     } catch (e) {
       console.error('convert media gagal:', e.message);
       return reply({ text: 'Yah gagal convert jadi stiker, coba file lain ya.' });
@@ -158,11 +182,9 @@ async function handleInner(sock, msg) {
     if (rateLimited(sender)) return reply({ text: 'Sabar dulu ya, kebanyakan request. Tunggu sebentar.' });
     try {
       const { buffer, kind } = await downloadMedia(url, { maxBytes: config.maxFileBytes });
-      const sticker =
-        kind === 'image'
-          ? await imageToSticker(buffer, opts)
-          : await videoToSticker(buffer, opts);
-      return await reply({ sticker });
+      if (kind === 'image') return await reply({ sticker: await imageToSticker(buffer, opts) });
+      const { sticker, sound } = await videoToStickerWithSound(buffer, opts);
+      return await sendSticker(reply, sticker, sound);
     } catch (e) {
       console.error('convert link gagal:', e.message);
       return reply({
@@ -202,6 +224,8 @@ async function handle(sock, msg) {
   }
 }
 
+let lastPairingRequestAt = 0;
+
 async function start() {
   await mkdir('auth', { recursive: true, mode: 0o700 }).catch(() => {});
   await chmod('auth', 0o700).catch(() => {});
@@ -217,13 +241,39 @@ async function start() {
 
   sock.ev.on('creds.update', saveCreds);
 
+  // Pairing code mode: nomor cadangan di PAIRING_NUMBER, belum terdaftar.
+  // Minta kode sekali per 2 menit supaya reconnect tidak mengganti kode
+  // yang sedang mau dimasukkan user.
+  if (config.pairingNumber && !sock.authState.creds.registered) {
+    const wait = Math.max(3000, 120_000 - (Date.now() - lastPairingRequestAt));
+    setTimeout(async () => {
+      if (sock.authState.creds.registered) return;
+      lastPairingRequestAt = Date.now();
+      try {
+        const code = await sock.requestPairingCode(config.pairingNumber);
+        const pretty = code?.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+        console.log(`PAIRING_CODE=${pretty}`);
+        console.log('Masukkan di WhatsApp nomor cadangan: Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon.');
+      } catch (e) {
+        console.error('minta pairing code gagal:', e.message);
+      }
+    }, wait).unref?.();
+  }
+
   sock.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
-    if (qr) {
+    if (qr && !config.pairingNumber) {
       console.log('\nScan QR ini pakai nomor CADANGAN (jangan nomor utama):');
       console.log('WhatsApp > Perangkat tertaut > Tautkan perangkat\n');
       qrcode.generate(qr, { small: true });
+      QRCode.toFile('qr.png', qr, { width: 640, margin: 2 })
+        .then(() => chmod('qr.png', 0o600))
+        .then(() => console.log('QR PNG tersimpan di qr.png'))
+        .catch((e) => console.error('gagal simpan qr.png:', e.message));
     }
-    if (connection === 'open') console.log('Bot terhubung, siap convert stiker.');
+    if (connection === 'open') {
+      console.log('Bot terhubung, siap convert stiker.');
+      rm('qr.png', { force: true }).catch(() => {});
+    }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;

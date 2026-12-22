@@ -12,4 +12,7 @@ export const config = {
   maxFileBytes: (Number(process.env.MAX_FILE_MB) || 15) * 1024 * 1024,
   rateLimitPerMinute: Number(process.env.RATE_LIMIT_PER_MINUTE) || 10,
   autoConvert: (process.env.AUTO_CONVERT ?? 'true').toLowerCase() !== 'false',
+  // Nomor cadangan bot format internasional tanpa + (contoh 62812xxxxxxx).
+  // Kalau diisi dan belum terdaftar, bot minta pairing code, bukan QR.
+  pairingNumber: (process.env.PAIRING_NUMBER || '').replace(/\D/g, ''),
 };

@@ -75,16 +75,30 @@ export async function imageToSticker(buffer, opts = {}) {
 
 /**
  * Video/GIF -> stiker animasi 512x512 WebP.
- * Maksimal 6 detik pertama, target di bawah ~500KB (batas animasi WhatsApp).
+ * Maksimal 6 detik pertama, target di bawah 480KB supaya penerima bisa
+ * menyimpan stiker ke Favorites/pack (plafon database favorites ~500KB).
  * Kalau masih kegedean, fps dan quality diturunkan bertahap.
  */
 export async function videoToSticker(buffer, opts = {}) {
+  const { sticker } = await videoToStickerWithSound(buffer, { ...opts, sound: false });
+  return sticker;
+}
+
+/**
+ * Video -> stiker animasi + suara asli (sound sticker WhatsApp).
+ * Suara diekstrak jadi Ogg Opus mono 32kbps, maksimal 6 detik mengikuti
+ * stikernya, jauh di bawah batas Baileys/WhatsApp (1MB, 30 detik) dan
+ * batas pack (256KB, 10 detik) supaya tetap bisa disimpan penerima.
+ * GIF / video tanpa trek audio -> sound null, stiker bisu seperti biasa.
+ */
+export async function videoToStickerWithSound(buffer, opts = {}) {
   const ffmpeg = await resolveFfmpeg();
   const dir = await mkdtemp(join(tmpdir(), 'sticker-'));
   const input = join(dir, 'input');
   const output = join(dir, 'output.webp');
   await writeFile(input, buffer);
   // Tolak dimensi ekstrem sebelum decode penuh (video bomb).
+  let hasAudio = false;
   try {
     const probe = await execFileAsync(ffmpeg, ['-nostdin', '-i', input], { timeout: 15_000, maxBuffer: 1024 * 1024 }).catch((e) => e);
     const info = String(probe.stderr || probe.stdout || '');
@@ -92,6 +106,7 @@ export async function videoToSticker(buffer, opts = {}) {
     if (dim && (Number(dim[1]) > 4096 || Number(dim[2]) > 4096)) {
       throw new Error('dimensi video kegedean');
     }
+    hasAudio = /Stream #[^\n]*Audio:/.test(info);
   } catch (e) {
     if (e.message === 'dimensi video kegedean') { await rm(dir, { recursive: true, force: true }); throw e; }
   }
@@ -126,9 +141,33 @@ export async function videoToSticker(buffer, opts = {}) {
         output,
       ], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
       out = await readFile(output);
-      if (out.length <= 500 * 1024) break;
+      if (out.length <= 480 * 1024) break;
     }
-    return await addExif(out, opts);
+    const sticker = await addExif(out, opts);
+    let sound = null;
+    if (opts.sound !== false && hasAudio) {
+      try {
+        const soundPath = join(dir, 'sound.ogg');
+        await execFileAsync(ffmpeg, [
+          '-nostdin', '-protocol_whitelist', 'file',
+          '-y', '-i', input,
+          '-t', '6',
+          '-vn', '-map_metadata', '-1',
+          '-c:a', 'libopus', '-b:a', '32k', '-ac', '1', '-ar', '48000',
+          soundPath,
+        ], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+        const audio = await readFile(soundPath);
+        // Ogg Opus valid + di bawah batas pack 256KB, kalau tidak, bisu saja.
+        if (audio.length > 0 && audio.length <= 256 * 1024 &&
+            audio.toString('latin1', 0, 4) === 'OggS' &&
+            audio.subarray(0, 512).includes('OpusHead')) {
+          sound = audio;
+        }
+      } catch {
+        sound = null; // ekstraksi suara gagal tidak boleh menggagalkan stiker
+      }
+    }
+    return { sticker, sound };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
