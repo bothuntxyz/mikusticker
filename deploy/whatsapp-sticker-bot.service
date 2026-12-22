@@ -1,0 +1,15 @@
+[Unit]
+Description=MikuSticker - Bot WhatsApp auto convert stiker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/root/whatsapp-sticker-bot
+ExecStart=/usr/local/bin/node src/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
