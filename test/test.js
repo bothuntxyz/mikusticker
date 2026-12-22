@@ -6,8 +6,9 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { imageToSticker, videoToSticker, textToSticker } from '../src/converter.js';
+import { imageToSticker, videoToSticker, videoToStickerWithSound, textToSticker } from '../src/converter.js';
 import { downloadMedia, isPrivateIP, sniffKind } from '../src/downloader.js';
+import { GreetedStore, isPrivateJid, welcomeText } from '../src/welcome.js';
 
 const execFileAsync = promisify(execFile);
 let passed = 0;
@@ -53,6 +54,23 @@ ok('stiker animasi 512x512', animMeta.width === 512);
 ok(`stiker animasi multi-frame (pages=${animMeta.pages})`, (animMeta.pages || 1) > 1);
 ok(`stiker animasi di bawah 500KB (${anim.length} bytes)`, anim.length <= 500 * 1024);
 ok('EXIF stiker animasi tersisip', anim.includes(Buffer.from('Anim Pack')));
+ok(`stiker animasi di bawah 480KB biar bisa disimpan (${anim.length} bytes)`, anim.length <= 480 * 1024);
+
+// --- sound sticker: MP4 dengan trek audio ---
+const mp4SoundPath = join(dir, 'sample-sound.mp4');
+await execFileAsync('ffmpeg', [
+  '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=2',
+  '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', mp4SoundPath,
+]);
+const mp4Sound = await readFile(mp4SoundPath);
+const withSound = await videoToStickerWithSound(mp4Sound, { packName: 'Sound Pack', packAuthor: 'Tester' });
+ok('sound sticker: stiker animasi webp 512', (await sharp(withSound.sticker, { animated: true }).metadata()).width === 512);
+ok('sound sticker: suara ada', Buffer.isBuffer(withSound.sound) && withSound.sound.length > 0);
+ok('sound sticker: suara Ogg Opus', withSound.sound.toString('latin1', 0, 4) === 'OggS' && withSound.sound.subarray(0, 512).includes('OpusHead'));
+ok(`sound sticker: suara di bawah 256KB (${withSound.sound.length} bytes)`, withSound.sound.length <= 256 * 1024);
+const silent = await videoToStickerWithSound(mp4, {});
+ok('video tanpa audio tetap bisu (sound null)', silent.sound === null && Buffer.isBuffer(silent.sticker));
 
 // --- stiker teks ---
 const textSticker = await textToSticker('halo dunia', { packName: 'Teks', packAuthor: 'Tester' });
@@ -122,5 +140,23 @@ try {
 } finally {
   server.close();
 }
+
+
+// --- sambutan chat pertama ---
+ok('welcome pilihan user + command + built by', welcomeText('.').startsWith('Haii, selamat datang di MikuSticker. Mau bikin stiker gampang, kirim aja gambar, video, GIF, atau link-nya ke sini. Command lengkap ketik .help.') && welcomeText('.').includes('.sticker') && welcomeText('.').includes('.text') && welcomeText('.').endsWith('Built by chmt x miku'));
+ok('jid pribadi dikenali', isPrivateJid('628123@s.whatsapp.net') && isPrivateJid('123@lid'));
+ok('grup/status/broadcast bukan pribadi', !isPrivateJid('123@g.us') && !isPrivateJid('status@broadcast') && !isPrivateJid('123@newsletter'));
+const greetedPath = join(dir, 'greeted.json');
+const store1 = new GreetedStore(greetedPath, 3);
+ok('user baru disambut sekali', await store1.mark('628111@s.whatsapp.net') === true);
+ok('user lama tidak disambut lagi', await store1.mark('628111@s.whatsapp.net') === false);
+ok('grup tidak ditandai', await store1.mark('123@g.us') === false);
+const store2 = new GreetedStore(greetedPath, 3);
+await store2.load();
+ok('greeted persisten setelah restart', store2.has('628111@s.whatsapp.net'));
+await store2.mark('628222@s.whatsapp.net');
+await store2.mark('628333@s.whatsapp.net');
+await store2.mark('628444@s.whatsapp.net');
+ok('greeted cap membuang paling lama', !store2.has('628111@s.whatsapp.net') && store2.has('628444@s.whatsapp.net'));
 
 console.log(`\nSemua ${passed} test PASS`);
