@@ -3,3 +3,5 @@ auth/
 .env
 *.log
 tmp/
+qr.png
+greeted.json
