@@ -14,5 +14,7 @@ export const config = {
   autoConvert: (process.env.AUTO_CONVERT ?? 'true').toLowerCase() !== 'false',
   // Nomor cadangan bot format internasional tanpa + (contoh 62812xxxxxxx).
   // Kalau diisi dan belum terdaftar, bot minta pairing code, bukan QR.
+  // Path binary yt-dlp untuk link video sosial (Facebook/IG/TikTok/X/YouTube).
+  ytDlpPath: process.env.YTDLP_PATH || 'yt-dlp',
   pairingNumber: (process.env.PAIRING_NUMBER || '').replace(/\D/g, ''),
 };

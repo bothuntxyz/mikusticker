@@ -12,6 +12,7 @@ import { mkdir, chmod, rm } from 'node:fs/promises';
 import { config } from './config.js';
 import { imageToSticker, videoToStickerWithSound, textToSticker } from './converter.js';
 import { downloadMedia, extractUrl } from './downloader.js';
+import { classifySocialUrl, downloadSocialVideo } from './social.js';
 import { GreetedStore, isPrivateJid, welcomeText } from './welcome.js';
 
 const greetedStore = new GreetedStore('greeted.json');
@@ -81,7 +82,7 @@ const HELP =
   `Halo! Kirim gambar, video, GIF, atau link gambar/GIF langsung, nanti kubalas jadi stiker.\n\n` +
   `Command:\n` +
   `${config.prefix}sticker / ${config.prefix}s - reply gambar/video pakai ini, atau jadikan caption\n` +
-  `${config.prefix}sticker <link> - stiker dari link gambar/GIF/video\n` +
+  `${config.prefix}sticker <link> - stiker dari link gambar/GIF/video, termasuk Facebook/Instagram/TikTok/X/YouTube\n` +
   `${config.prefix}sticker pack|author - atur nama pack stiker ini, contoh: ${config.prefix}s Kucing Lucu|Miku\n` +
   `${config.prefix}text <tulisan> - stiker teks\n` +
   `${config.prefix}ping - cek bot hidup\n` +
@@ -181,14 +182,17 @@ async function handleInner(sock, msg) {
   if (url && (config.autoConvert || isStickerCmd)) {
     if (rateLimited(sender)) return reply({ text: 'Sabar dulu ya, kebanyakan request. Tunggu sebentar.' });
     try {
-      const { buffer, kind } = await downloadMedia(url, { maxBytes: config.maxFileBytes });
+      const social = classifySocialUrl(url);
+      const { buffer, kind } = social
+        ? await downloadSocialVideo(url, { ytDlpPath: config.ytDlpPath })
+        : await downloadMedia(url, { maxBytes: config.maxFileBytes });
       if (kind === 'image') return await reply({ sticker: await imageToSticker(buffer, opts) });
       const { sticker, sound } = await videoToStickerWithSound(buffer, opts);
       return await sendSticker(reply, sticker, sound);
     } catch (e) {
       console.error('convert link gagal:', e.message);
       return reply({
-        text: 'Gagal ambil dari link itu. Pastikan link-nya langsung ke file gambar/GIF ya.',
+        text: 'Gagal ambil dari link itu. Pastikan videonya publik ya, yang privat atau butuh login tidak bisa kuambil.',
       });
     }
   }
