@@ -4,7 +4,7 @@ A WhatsApp bot that turns images, videos, GIFs, and image/GIF links into sticker
 
 ## How to use
 
-Send an image, video, GIF, or an image/GIF link to the bot and it replies with the sticker.
+Send an image, video, GIF, or an image/GIF link to the bot and it replies with the sticker. Videos with audio become sound stickers you can save to Favorites. First-time private chats get a short welcome message with these instructions.
 
 Commands:
 
