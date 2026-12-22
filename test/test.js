@@ -1,0 +1,126 @@
+import assert from 'node:assert';
+import http from 'node:http';
+import sharp from 'sharp';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { imageToSticker, videoToSticker, textToSticker } from '../src/converter.js';
+import { downloadMedia, isPrivateIP, sniffKind } from '../src/downloader.js';
+
+const execFileAsync = promisify(execFile);
+let passed = 0;
+function ok(name, cond) {
+  assert.ok(cond, name);
+  passed++;
+  console.log('PASS', name);
+}
+
+// --- fixture: PNG transparan 800x400 (bukan persegi, ada alpha) ---
+const png = await sharp({
+  create: { width: 800, height: 400, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
+})
+  .composite([{
+    input: Buffer.from(
+      '<svg width="800" height="400"><circle cx="400" cy="200" r="150" fill="#22cc88"/></svg>',
+    ),
+  }])
+  .png()
+  .toBuffer();
+
+const sticker = await imageToSticker(png, { packName: 'Test Pack', packAuthor: 'Tester' });
+const meta = await sharp(sticker).metadata();
+ok('stiker statis format webp', meta.format === 'webp');
+ok('stiker statis 512x512', meta.width === 512 && meta.height === 512);
+ok(`stiker statis di bawah 100KB (${sticker.length} bytes)`, sticker.length <= 100 * 1024);
+ok('stiker statis ada alpha', meta.hasAlpha === true);
+ok('EXIF pack name tersisip', sticker.includes(Buffer.from('Test Pack')));
+ok('EXIF author tersisip', sticker.includes(Buffer.from('Tester')));
+
+// --- fixture: MP4 pendek 2 detik ---
+const dir = await mkdtemp(join(tmpdir(), 'sticker-test-'));
+const mp4Path = join(dir, 'sample.mp4');
+await execFileAsync('ffmpeg', [
+  '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=15:duration=2',
+  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', mp4Path,
+]);
+const mp4 = await readFile(mp4Path);
+const anim = await videoToSticker(mp4, { packName: 'Anim Pack', packAuthor: 'Tester' });
+const animMeta = await sharp(anim, { animated: true }).metadata();
+ok('stiker animasi format webp', animMeta.format === 'webp');
+ok('stiker animasi 512x512', animMeta.width === 512);
+ok(`stiker animasi multi-frame (pages=${animMeta.pages})`, (animMeta.pages || 1) > 1);
+ok(`stiker animasi di bawah 500KB (${anim.length} bytes)`, anim.length <= 500 * 1024);
+ok('EXIF stiker animasi tersisip', anim.includes(Buffer.from('Anim Pack')));
+
+// --- stiker teks ---
+const textSticker = await textToSticker('halo dunia', { packName: 'Teks', packAuthor: 'Tester' });
+const textMeta = await sharp(textSticker).metadata();
+ok('stiker teks 512x512 webp', textMeta.format === 'webp' && textMeta.width === 512 && textMeta.height === 512);
+
+// --- downloader: server lokal fixture PNG + GIF animasi ---
+const gifPath = join(dir, 'sample.gif');
+await execFileAsync('ffmpeg', [
+  '-y', '-f', 'lavfi', '-i', 'testsrc=size=200x200:rate=10:duration=1', gifPath,
+]);
+const gif = await readFile(gifPath);
+ok('sniff GIF', sniffKind(gif) === 'gif');
+ok('sniff PNG', sniffKind(png) === 'image');
+ok('sniff MP4', sniffKind(mp4) === 'video');
+ok('sniff HTML ditolak', sniffKind(Buffer.from('<html><body>hi</body></html>')) === null);
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/img.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(png); }
+  else if (req.url === '/anim.gif') { res.writeHead(200, { 'content-type': 'image/gif' }); res.end(gif); }
+  else if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<html>halo</html>'); }
+  else if (req.url === '/redir') { res.writeHead(302, { location: '/img.png' }); res.end(); }
+  else { res.writeHead(404); res.end(); }
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+try {
+  // SSRF: tanpa allowPrivate, 127.0.0.1 harus diblokir
+  await assert.rejects(() => downloadMedia(`${base}/img.png`), /internal/);
+  ok('SSRF 127.0.0.1 diblokir', true);
+  await assert.rejects(() => downloadMedia('http://169.254.169.254/latest/meta-data/'), /internal/);
+  ok('SSRF metadata IP diblokir', true);
+  await assert.rejects(() => downloadMedia('file:///etc/passwd'), /http/);
+  ok('skema file:// diblokir', true);
+  ok('isPrivateIP 10.x', isPrivateIP('10.0.0.5'));
+  ok('isPrivateIP publik lolos', !isPrivateIP('8.8.8.8'));
+  ok('isPrivateIP CGNAT 100.64 diblokir', isPrivateIP('100.64.0.1'));
+  ok('isPrivateIP mapped hex ::ffff:7f00:1 diblokir', isPrivateIP('::ffff:7f00:1'));
+  ok('isPrivateIP mapped dotted ::ffff:127.0.0.1 diblokir', isPrivateIP('::ffff:127.0.0.1'));
+  ok('isPrivateIP compat ::127.0.0.1 diblokir', isPrivateIP('::127.0.0.1'));
+  ok('isPrivateIP ULA fc00 diblokir', isPrivateIP('fd00::1'));
+  ok('isPrivateIP publik v6 lolos', !isPrivateIP('2606:4700:4700::1111'));
+  ok('isPrivateIP 6to4 loopback diblokir', isPrivateIP('2002:7f00:1::'));
+  ok('isPrivateIP 6to4 publik lolos', !isPrivateIP('2002:808:808::'));
+  await assert.rejects(() => downloadMedia('http://[::ffff:7f00:1]/x.png'), /internal/);
+  ok('SSRF mapped-hex diblokir', true);
+
+  // Jalur convert dari link (allowPrivate hanya untuk fixture lokal test ini)
+  const dlPng = await downloadMedia(`${base}/img.png`, { allowPrivate: true });
+  ok('download PNG dari link', dlPng.kind === 'image' && dlPng.buffer.equals(png));
+  const linkSticker = await imageToSticker(dlPng.buffer, {});
+  const linkMeta = await sharp(linkSticker).metadata();
+  ok('link PNG jadi stiker 512x512', linkMeta.width === 512 && linkMeta.height === 512);
+
+  const dlGif = await downloadMedia(`${base}/anim.gif`, { allowPrivate: true });
+  ok('download GIF dari link', dlGif.kind === 'gif');
+  const gifSticker = await videoToSticker(dlGif.buffer, {});
+  const gifMeta = await sharp(gifSticker, { animated: true }).metadata();
+  ok(`link GIF jadi stiker animasi (pages=${gifMeta.pages})`, (gifMeta.pages || 1) > 1);
+
+  const dlRedir = await downloadMedia(`${base}/redir`, { allowPrivate: true });
+  ok('redirect ke gambar diikuti + dicek ulang', dlRedir.kind === 'image');
+
+  await assert.rejects(() => downloadMedia(`${base}/page`, { allowPrivate: true }), /halaman web/);
+  ok('link HTML ditolak', true);
+} finally {
+  server.close();
+}
+
+console.log(`\nSemua ${passed} test PASS`);
