@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { imageToSticker, videoToSticker, videoToStickerWithSound, textToSticker } from '../src/converter.js';
 import { downloadMedia, isPrivateIP, sniffKind } from '../src/downloader.js';
 import { GreetedStore, isPrivateJid, welcomeText } from '../src/welcome.js';
+import { classifySocialUrl, buildYtDlpArgs } from '../src/social.js';
 
 const execFileAsync = promisify(execFile);
 let passed = 0;
@@ -158,5 +159,26 @@ await store2.mark('628222@s.whatsapp.net');
 await store2.mark('628333@s.whatsapp.net');
 await store2.mark('628444@s.whatsapp.net');
 ok('greeted cap membuang paling lama', !store2.has('628111@s.whatsapp.net') && store2.has('628444@s.whatsapp.net'));
+
+// --- link video sosial ---
+ok('FB share reel dikenali', classifySocialUrl('https://www.facebook.com/share/r/1Mc4ExTzTM/')?.site === 'facebook');
+ok('fb.watch dikenali', classifySocialUrl('https://fb.watch/abc123/')?.site === 'facebook');
+ok('IG reel dikenali', classifySocialUrl('https://www.instagram.com/reel/ABC123/')?.site === 'instagram');
+ok('TikTok video dikenali', classifySocialUrl('https://www.tiktok.com/@user/video/123')?.site === 'tiktok');
+ok('vm.tiktok dikenali', classifySocialUrl('https://vm.tiktok.com/ABC/')?.site === 'tiktok');
+ok('X status dikenali', classifySocialUrl('https://x.com/user/status/123')?.site === 'twitter');
+ok('YouTube shorts dikenali', classifySocialUrl('https://www.youtube.com/shorts/ABC123')?.site === 'youtube');
+ok('youtu.be dikenali', classifySocialUrl('https://youtu.be/ABC123')?.site === 'youtube');
+ok('host mirip tapi jahat ditolak', classifySocialUrl('https://facebook.com.evil.com/share/r/x/') === null && classifySocialUrl('https://evilfacebook.com/share/r/x/') === null);
+ok('kredensial di URL ditolak', classifySocialUrl('https://user:pass@www.facebook.com/share/r/x/') === null);
+ok('http sosial ditolak', classifySocialUrl('http://www.facebook.com/share/r/x/') === null);
+ok('port aneh ditolak', classifySocialUrl('https://www.facebook.com:8443/share/r/x/') === null);
+ok('situs sembarang bukan sosial', classifySocialUrl('https://example.com/video.mp4') === null);
+ok('IG profil bukan video ditolak', classifySocialUrl('https://www.instagram.com/someuser/') === null);
+const socialArgs = buildYtDlpArgs(classifySocialUrl('https://www.facebook.com/share/r/1Mc4ExTzTM/'), '/tmp/x/video.%(ext)s');
+ok('yt-dlp tanpa cookies/config/playlist', socialArgs.includes('--no-cookies') && socialArgs.includes('--ignore-config') && socialArgs.includes('--no-playlist'));
+ok('yt-dlp extractor dibatasi facebook', socialArgs[socialArgs.indexOf('--use-extractors') + 1] === 'facebook,facebook:reel');
+ok('yt-dlp URL setelah --', socialArgs[socialArgs.length - 2] === '--' && socialArgs[socialArgs.length - 1].startsWith('https://www.facebook.com/'));
+ok('yt-dlp cap ukuran ada', socialArgs.includes('--max-filesize'));
 
 console.log(`\nSemua ${passed} test PASS`);
